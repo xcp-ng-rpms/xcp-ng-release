@@ -20,8 +20,6 @@
 
 %define replace_spaces() %(echo -n "%1" | sed 's/ /_/g')
 
-%define _unitdir /usr/lib/systemd/system
-
 Name:           xcp-ng-release
 Version:        8.99.0
 Release:        5%{?autorev}
@@ -30,6 +28,8 @@ Group:          System Environment/Base
 License:        GPLv2
 # XCP-ng: fixed from post to posttrans
 Requires(posttrans): coreutils, grep
+# for the version in xensource-inventory
+Requires(posttrans): sed
 # XCP-ng: do not require system-config for now:
 # it pulls a useless empty xenserver-config everywhere
 #Requires:       system-config
@@ -51,7 +51,6 @@ Provides:       platform-version = %{PLATFORM_VERSION}
 Provides:       product-version-text = %replace_spaces %{PRODUCT_VERSION_TEXT}
 Provides:       product-version-text-short = %replace_spaces %{PRODUCT_VERSION_TEXT_SHORT}
 
-BuildRequires:  systemd
 BuildRequires:  branding-xcp-ng
 BuildRequires:  python3-devel
 # XCP-ng: python dependencies for building branding files
@@ -63,37 +62,8 @@ Source0:        https://github.com/xcp-ng/xcp-ng-release/archive/v%{version}/xcp
 
 Source700:      macros.x86_64_v2
 
-# XCP-ng Patches generated during maintenance period with `git format-patch --no-numbered --no-signature v8.3.0`
-Patch1001: 0001-fix-curl-resolve-TLS-issue-caused-by-restrictive-con.patch
-Patch1002: 0002-Sync-vm.slice-with-xenserver-release-v8.4.0-12.tar.g.patch
-Patch1004: 0004-fix-prompt-s-c-e-p-xcp-ng-prompt.sh-Fix-prompt-on-te.patch
-Patch1005: 0005-s-c-e-profile.d-history.sh-Add-timestamps-to-history.patch
-Patch1006: 0006-fix-prompt-s-c-e-p-xcp-ng-prompt.sh-Align-to-RPM-pat.patch
-
 %description
 XCP-ng release files
-
-%package        config
-Summary:        XCP-ng configuration
-Group:          System Environment/Base
-Requires:       grep sed coreutils patch systemd
-# XCP-ng: no support for live patching yet
-#Requires:       kernel-livepatch xen-livepatch
-
-# XCP-ng: don't require xenserver-config-packages
-### This gets xenserver-config-packages included only in a real install, because
-### xenserver-release-config is only included in real installs
-#Requires:	xenserver-config-packages
-# XCP-ng v9: this causes a loop at runtime level
-#Requires:	python3-xcp-libs
-# not xs-presets: xcp-ng-config provides it, and is built with xcp-ng-release, so it would make a dependency loop
-Requires(post): systemd
-Requires(preun): systemd
-Requires(postun): systemd
-Requires(post): sed
-
-%description    config
-Additional utilities and configuration for XCP-ng.
 
 
 %prep
@@ -120,8 +90,10 @@ install -d -m 755 %{buildroot}%{python3_sitelib}/xcp
 
 install -m 644 %{_usrsrc}/branding/EULA %{buildroot}/
 
-# the presets of systemd are in xcp-ng-config, which changes without rebuilding all the packages
-rm %{buildroot}%{_prefix}/lib/systemd/system-preset/{89,90}-default.preset
+# The configuration of the host and the presets of systemd are in xcp-ng-config, which changes without rebuilding all
+# the packages. The configuration of rsyslog isn't installed.
+rm -r %{buildroot}%{_sysconfdir}/{dhcp,logrotate.d,modprobe.d,motd.xs,profile.d,rsyslog.d,sysctl.d,systemd,udev} \
+    %{buildroot}/{opt,root,sbin} %{buildroot}%{_prefix}/lib/systemd
 
 # create /etc/system-release and /etc/redhat-release
 ln -s centos-release %{buildroot}%{_sysconfdir}/system-release
@@ -162,28 +134,37 @@ ln -s centos-release %{buildroot}/%{_datadir}/redhat-release
 install -d -m 755 %{buildroot}/%{_docdir}/centos-release
 ln -s centos-release %{buildroot}/%{_docdir}/redhat-release
 
-# Prevent spawning gettys on tty1 and tty2
-mkdir -p %{buildroot}%{_sysconfdir}/systemd/system
-ln -s /dev/null %{buildroot}%{_sysconfdir}/systemd/system/getty@tty1.service
-ln -s /dev/null %{buildroot}%{_sysconfdir}/systemd/system/getty@tty2.service
-ln -s /dev/null %{buildroot}%{_sysconfdir}/systemd/system/autovt@tty1.service
-ln -s /dev/null %{buildroot}%{_sysconfdir}/systemd/system/autovt@tty2.service
-
 # move from yum to dnf
 mv %{buildroot}%{_sysconfdir}/yum %{buildroot}%{_sysconfdir}/dnf
-
-# HACK avoid overriding system setting with a broken one
-sed -i '/^kernel.core_pattern=/ s/^/#/' %{buildroot}%{_sysconfdir}/sysctl.d/90-dom0.conf
-
-# Don't install rsyslog config
-rm -r %{buildroot}%{_sysconfdir}/rsyslog.d/
-rm %{buildroot}%{_sysconfdir}/systemd/system/rsyslog.service
 
 %posttrans
 # XCP-ng 8.1: running this in posttrans instead of post because xcp-ng-release may be installed after
 # coreutils, since they both require each other: no guaranteed order
 # XCP-ng 8.2: CH 8.2 switched to posttrans too. I'm keeping my previous comment to document why.
 /usr/bin/uname -m | grep -q 'x86_64'  && echo 'centos' >/etc/dnf/vars/contentdir || echo 'altarch' > /etc/dnf/vars/contentdir
+
+# XCP-ng: we update the BUILD_NUMBER here because in XS world
+# it is updated separately by a script in the update-XSxx package.
+# 
+# Also, we update the file each time the package is installed, not just for upgrades, because in the past we renamed the package and then this wasn't run.
+# Theoretically we shouldn't need that anymore, but it's not doing any harm
+# and who knows, maybe we'll change the name again in the future.
+if [ -f %{_sysconfdir}/xensource-inventory ]; then
+    sed -i \
+        -e "s@^\(PRODUCT_VERSION=\).*@\1'%{PRODUCT_VERSION}'@" \
+        -e "s@^\(PLATFORM_VERSION=\).*@\1'%{PLATFORM_VERSION}'@" \
+        -e "s@^\(PRODUCT_VERSION_TEXT=\).*@\1'%{PRODUCT_VERSION_TEXT}'@" \
+        -e "s@^\(PRODUCT_VERSION_TEXT_SHORT=\).*@\1'%{PRODUCT_VERSION_TEXT_SHORT}'@" \
+        -e "s@^\(BUILD_NUMBER=\).*@\1'%{BUILD_NUMBER}'@" \
+        %{_sysconfdir}/xensource-inventory
+    [ -x /sbin/update-issue ] && /sbin/update-issue || :
+fi
+
+# We are shipping a file in depmod.d/, ensure it is used.
+# Note: if depmod is not present yet, no cache was created before we add
+# our config file, other packages will create it later, now with proper config.
+# depmod fails without the modules of the running kernel, like in the root of install.img.
+if [ -x /sbin/depmod ]; then /sbin/depmod -a || :; fi
 
 %clean
 rm -rf %{buildroot}
@@ -432,58 +413,6 @@ rm -rf %{buildroot}
 #     done
 # fi
 
-%post config
-%systemd_post move-kernel-messages.service
-%systemd_post update-issue.service
-%systemd_post xs-fcoe.service
-%systemd_post vm.slice
-
-# XCP-ng: we update the BUILD_NUMBER here because in XS world
-# it is updated separately by a script in the update-XSxx package.
-# 
-# Also, we update the file each time the package is installed, not just for upgrades, because in the past we renamed the package and then this wasn't run.
-# Theoretically we shouldn't need that anymore, but it's not doing any harm
-# and who knows, maybe we'll change the name again in the future.
-if [ -f %{_sysconfdir}/xensource-inventory ]; then
-    sed -i \
-        -e "s@^\(PRODUCT_VERSION=\).*@\1'%{PRODUCT_VERSION}'@" \
-        -e "s@^\(PLATFORM_VERSION=\).*@\1'%{PLATFORM_VERSION}'@" \
-        -e "s@^\(PRODUCT_VERSION_TEXT=\).*@\1'%{PRODUCT_VERSION_TEXT}'@" \
-        -e "s@^\(PRODUCT_VERSION_TEXT_SHORT=\).*@\1'%{PRODUCT_VERSION_TEXT_SHORT}'@" \
-        -e "s@^\(BUILD_NUMBER=\).*@\1'%{BUILD_NUMBER}'@" \
-        %{_sysconfdir}/xensource-inventory
-    /sbin/update-issue || :
-fi
-
-# Add myhostname to the hosts line of nsswitch.conf if it is not there already.
-# This needs to be kept until the next upgrade-only release after 8.0.
-grep -q '^hosts:.*myhostname' %{_sysconfdir}/nsswitch.conf || sed -i 's/^hosts:.*/\0 myhostname/' %{_sysconfdir}/nsswitch.conf
-
-# Add ntp configuration to /etc/sysconfig/network which is written
-# normally by the installer.
-# This needs to be kept until the next upgrade-only release after 8.0.
-grep -q '^NTPSERVERARGS=' %{_sysconfdir}/sysconfig/network || echo 'NTPSERVERARGS="iburst prefer"' >> %{_sysconfdir}/sysconfig/network
-
-%posttrans config
-# We are shipping a file in depmod.d/, ensure it is used.
-# Note: if depmod is not present yet, no cache was created before we add
-# our config file, other packages will create it later, now with proper config.
-if [ -x /sbin/depmod ]; then /sbin/depmod -a; fi
-
-
-%preun config
-%systemd_preun move-kernel-messages.service
-%systemd_preun update-issue.service
-%systemd_preun xs-fcoe.service
-%systemd_preun vm.slice
-
-
-%postun config
-%systemd_postun move-kernel-messages.service
-%systemd_postun update-issue.service
-%systemd_postun xs-fcoe.service
-%systemd_postun vm.slice
-
 # XCP-ng: Not needed anymore but kept as documentation in case
 # we rename the package again in the future
 ##%%triggerpostun config -- xenserver-release-config < 7.5
@@ -525,40 +454,14 @@ if [ -x /sbin/depmod ]; then /sbin/depmod -a; fi
 %config(noreplace) %{_sysconfdir}/rpm/macros.x86_64_v2
 %endif
 
-%files config
-%defattr(0644,root,root,0755)
-%config(noreplace) %{_sysconfdir}/modprobe.d/*.conf
-%config(noreplace) %{_sysconfdir}/motd.xs
-%config(noreplace) %{_sysconfdir}/profile.d/*.sh
-%config(noreplace) %{_sysconfdir}/sysctl.d/*.conf
-%{_sysconfdir}/logrotate.d/*
-%{_sysconfdir}/udev/rules.d/*.rules
-%{_sysconfdir}/systemd/system/*
-# XCP-ng 8.3: we don't ship the xenserver.conf file
-# If more useful files were added since in xapi.conf.d, re-enable this.
-#%%{_sysconfdir}/xapi.conf.d/*.conf
-%{_unitdir}/*
-%attr(0755,-,-) /sbin/update-issue
-%attr(0755,-,-) /opt/xensource/libexec/xen-cmdline
-%attr(0755,-,-) /opt/xensource/libexec/bfs-interfaces
-%attr(0755,-,-) /opt/xensource/libexec/iscsi-bfs-dhcp
-%attr(0755,-,-) /opt/xensource/libexec/fcoe_driver
-%attr(0755,-,-) %{_sysconfdir}/dhcp/dhclient.d/xs.sh
-
-# kernel logging to VT2
-%attr(0755,-,-) /opt/xensource/libexec/move-kernel-messages
-%attr(0755,-,-) /opt/xensource/libexec/set-printk-console
-
-# harden ciphers / TLS version used by curl/wget
-/root/.curlrc
-/root/.wgetrc
-
 # Keep this changelog through future updates
 %changelog
 * Mon Dec 07 2026 Gaëtan Lehmann <gaetan.lehmann@vates.tech> - 8.99.0-5
 - Move the presets to xcp-ng-config, with xs-presets: drop the presets subpackage, its patch 0003 and the empty
   90-default.preset
-- xcp-ng-release-config no longer requires xs-presets
+- Move the configuration to xcp-ng-config, with its scriptlets: drop the config subpackage
+- Update the version in xensource-inventory and run depmod in the %%posttrans of xcp-ng-release
+- Drop all the patches, and the BuildRequires of systemd
 
 * Wed Nov 09 2026 Yann Dirson <yann.dirson@vates.tech> - 8.99.0-4
 - Stop installing rsyslog.service file
