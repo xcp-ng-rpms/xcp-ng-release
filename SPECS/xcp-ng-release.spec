@@ -570,7 +570,7 @@ systemctl preset-all --preset-mode=enable-only || :
 
 # Keep this changelog through future updates
 %changelog
-* Tue Nov 09 2026 Yann Dirson <yann.dirson@vates.tech> - 8.99.0-4
+* Wed Nov 09 2026 Yann Dirson <yann.dirson@vates.tech> - 8.99.0-4
 - Stop installing rsyslog.service file
 
 * Fri Sep 18 2026 Yann Dirson <yann.dirson@vates.tech> - 8.99.0-3
